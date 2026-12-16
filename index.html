@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Моя ИИ — распознавание животных 2.0</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#172033;background:#f3f6fb}
+body{margin:0;padding:24px}.wrap{max-width:980px;margin:auto}
+h1{margin:0 0 8px;font-size:clamp(25px,5vw,36px)}p{line-height:1.5;color:#536078}
+.card{background:white;border:1px solid #e1e7f0;border-radius:16px;padding:18px;margin:16px 0;box-shadow:0 5px 18px #1720330a}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+input,button{font:inherit;border-radius:10px;padding:10px 12px;border:1px solid #cbd5e1}
+input[type=text]{flex:1;min-width:170px}input[type=file]{max-width:100%}
+button{background:#2457d6;color:white;border:0;font-weight:650;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}.secondary{background:#e9efff;color:#2049b5}
+.classbox{border:1px solid #e1e7f0;border-radius:12px;padding:12px;margin:10px 0}
+.thumb{width:64px;height:64px;object-fit:cover;border-radius:8px;margin:5px 5px 0 0}
+.small{font-size:13px;color:#68758b}.status{padding:10px 12px;background:#eef4ff;border-radius:10px;color:#24478e}
+#results{font-size:18px;font-weight:650}.bar{height:10px;background:#e8edf5;border-radius:9px;overflow:hidden;margin:5px 0 12px}.bar>i{display:block;height:100%;background:#2860dc}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+</head>
+<body><main class="wrap">
+<h1>🐾 Моя ИИ: распознавание животных 2.0</h1>
+<p>Это пустой классификатор: он учится на твоих фотографиях. Категории, примеры и обученная модель сохраняются в этом браузере, поэтому после закрытия страницы обучение не пропадёт.</p>
+<div class="card">
+<h2>1. Создай категорию</h2>
+<div class="row"><input id="className" type="text" placeholder="Например: кот"><button id="addClass">Добавить категорию</button></div>
+<div id="classes"><p class="small">Пока категорий нет.</p></div>
+</div>
+<div class="card">
+<h2>2. Обучи ИИ</h2>
+<p>Добавь фотографии к каждой категории. Для первого теста используй хотя бы 10–20 разных фотографий на категорию. Фотографии должны показывать животное с разных ракурсов и на разном фоне.</p>
+<div class="row"><button id="train" disabled>Обучить / дообучить ИИ</button><button id="save" class="secondary" disabled>Скачать модель</button><button id="reset" class="secondary">Сбросить обучение</button></div>
+<p id="trainStatus" class="status">Сначала добавь минимум две категории и фотографии.</p>
+</div>
+<div class="card">
+<h2>3. Проверь распознавание</h2>
+<p>Выбери новую фотографию — ИИ попробует определить, к какой из твоих категорий относится животное.</p>
+<div class="row"><input id="testImage" type="file" accept="image/*"><button id="predict" disabled>Распознать</button></div>
+<div id="preview"></div><div id="results"></div>
+<p class="small">Процент рядом с названием — оценка уверенности модели, а не гарантия правильного ответа. Если животное незнакомое или фото плохое, модель всё равно может ошибиться.</p>
+</div>
+<p class="small">Обработка изображений происходит в браузере. Для первой загрузки библиотеки TensorFlow.js нужен интернет. Обучение и распознавание выполняются на твоём устройстве.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let classes = [];
+let model = null;
+let testImg = null;
+const SIZE = 64;
+const MODEL_KEY = 'animal-ai-model-v2';
+const DATA_KEY = 'animal-ai-data-v2';
+
+function saveTrainingData(){
+  try { localStorage.setItem(DATA_KEY, JSON.stringify(classes)); }
+  catch(e) { $('trainStatus').textContent='Не удалось сохранить фотографии: возможно, закончилось место в браузере. Уменьши число фото.'; }
+}
+function updateClasses(){
+  saveTrainingData();
+  const root = $('classes'); root.innerHTML = '';
+  if(!classes.length){root.innerHTML='<p class="small">Пока категорий нет.</p>'; }
+  classes.forEach((c, idx)=>{
+    const box=document.createElement('div'); box.className='classbox';
+    const title=document.createElement('div');
+    title.innerHTML=`<b>${escapeHtml(c.name)}</b> <span class="small">— ${c.files.length} фото</span>`;
+    const del=document.createElement('button'); del.className='secondary'; del.textContent='Удалить'; del.onclick=()=>{classes.splice(idx,1);model?.dispose();model=null;updateClasses();updateButtons();};
+    const files=document.createElement('input'); files.type='file';files.accept='image/*';files.multiple=true;
+    files.onchange=async()=>{
+      for(const f of files.files){
+        if(!f.type.startsWith('image/')) continue;
+        const data=await fileToDataURL(f);
+        c.files.push(data);
+      }
+      model?.dispose();model=null;updateClasses();updateButtons();
+    };
+    const thumbs=document.createElement('div');
+    c.files.slice(0,12).forEach(src=>{const im=document.createElement('img');im.className='thumb';im.src=src;thumbs.appendChild(im);});
+    box.append(title,del,document.createElement('br'));
+    const label=document.createElement('p');label.className='small';label.textContent='Добавить фотографии:';
+    box.append(label,files,thumbs);root.appendChild(box);
+  });
+  updateButtons();
+}
+function escapeHtml(s){return s.replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+function fileToDataURL(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);});}
+function updateButtons(){
+  const ready=classes.length>=2 && classes.every(c=>c.files.length>=2);
+  $('train').disabled=!ready;
+  $('predict').disabled=!model || !testImg;
+  $('save').disabled=!model;
+}
+$('addClass').onclick=()=>{
+  const name=$('className').value.trim();
+  if(!name){alert('Введи название категории.');return;}
+  if(classes.some(c=>c.name.toLowerCase()===name.toLowerCase())){alert('Такая категория уже есть.');return;}
+  classes.push({name,files:[]});$('className').value='';updateClasses();
+};
+function loadImage(src){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=reject;img.src=src;});}
+async function tensorFromData(src){
+  const img=await loadImage(src);
+  return tf.tidy(()=>tf.browser.fromPixels(img).resizeBilinear([SIZE,SIZE]).toFloat().div(255).expandDims(0));
+}
+function makeModel(n){
+  const m=tf.sequential();
+  m.add(tf.layers.conv2d({inputShape:[SIZE,SIZE,3],filters:16,kernelSize:3,activation:'relu'}));
+  m.add(tf.layers.maxPooling2d({poolSize:2}));
+  m.add(tf.layers.conv2d({filters:32,kernelSize:3,activation:'relu'}));
+  m.add(tf.layers.maxPooling2d({poolSize:2}));
+  m.add(tf.layers.flatten());
+  m.add(tf.layers.dense({units:64,activation:'relu'}));
+  m.add(tf.layers.dropout({rate:.25}));
+  m.add(tf.layers.dense({units:n,activation:'softmax'}));
+  m.compile({optimizer:tf.train.adam(.001),loss:'categoricalCrossentropy',metrics:['accuracy']});
+  return m;
+}
+$('train').onclick=async()=>{
+  $('train').disabled=true;$('trainStatus').textContent='Подготавливаю фотографии…';
+  try{
+    if(classes.length<2 || !classes.every(c=>c.files.length>=2)) throw new Error('Нужно минимум две категории и хотя бы по 2 фотографии в каждой.');
+    const xs=[],ys=[];
+    for(let ci=0;ci<classes.length;ci++){
+      for(const src of classes[ci].files){
+        xs.push(await tensorFromData(src));
+        ys.push(ci);
+      }
+    }
+    const x=tf.concat(xs,0);xs.forEach(t=>t.dispose());
+    const y=tf.oneHot(tf.tensor1d(ys,'int32'),classes.length);
+    // Если структура категорий не изменилась, продолжаем обучение с прежних весов.
+    if(!model || model.outputs[0].shape[1] !== classes.length){
+      if(model) model.dispose();
+      model=makeModel(classes.length);
+    }
+    await model.fit(x,y,{epochs:20,batchSize:Math.min(16,x.shape[0]),shuffle:true,
+      callbacks:{onEpochEnd:(epoch,logs)=>{$('trainStatus').textContent=`Обучение: эпоха ${epoch+1}/20 · точность на обучающих фото: ${(logs.acc*100).toFixed(1)}%`;}}});
+    x.dispose();y.dispose();
+    await model.save('indexeddb://'+MODEL_KEY);
+    localStorage.setItem('animal-ai-classnames-v2',JSON.stringify(classes.map(c=>c.name)));
+    $('trainStatus').textContent='Готово! Модель и обучение сохранены в этом браузере. Можно закрыть страницу и вернуться позже.';
+  }catch(e){$('trainStatus').textContent='Ошибка обучения: '+e.message;console.error(e);}
+  updateButtons();
+};
+$('reset').onclick=async()=>{
+  if(!confirm('Удалить обученную модель и все сохранённые категории с фотографиями?')) return;
+  if(model){model.dispose();model=null;}
+  try{await tf.io.removeModel('indexeddb://'+MODEL_KEY);}catch(e){}
+  localStorage.removeItem(DATA_KEY);localStorage.removeItem('animal-ai-classnames-v2');
+  classes=[];testImg=null;$('preview').innerHTML='';$('results').textContent='';
+  $('trainStatus').textContent='Обучение сброшено. Создай категории заново.';
+  updateClasses();updateButtons();
+};
+$('testImage').onchange=async()=>{
+  const f=$('testImage').files[0];if(!f)return;
+  testImg=await fileToDataURL(f);
+  $('preview').innerHTML='';const im=document.createElement('img');im.src=testImg;im.style.maxWidth='220px';im.style.maxHeight='180px';im.style.borderRadius='12px';$('preview').appendChild(im);
+  $('results').textContent='';updateButtons();
+};
+$('predict').onclick=async()=>{
+  if(!model||!testImg)return;
+  $('results').textContent='Распознаю…';
+  const input=await tensorFromData(testImg);
+  const out=model.predict(input);const scores=Array.from(await out.data());
+  input.dispose();out.dispose();
+  const ranked=scores.map((v,i)=>({name:classes[i].name,score:v})).sort((a,b)=>b.score-a.score);
+  const best=ranked[0];
+  $('results').innerHTML='<p>Наиболее вероятно: '+escapeHtml(best.name)+' — '+(best.score*100).toFixed(1)+'%</p>'+
+    ranked.map((r,i)=>`<div>${i===0?'★ ':''}${escapeHtml(r.name)} — ${(r.score*100).toFixed(1)}%<div class="bar"><i style="width:${Math.max(0,Math.min(100,r.score*100))}%"></i></div></div>`).join('');
+};
+$('save').onclick=async()=>{
+  try{await model.save('downloads://my-animal-ai');$('trainStatus').textContent='Модель скачана. TensorFlow.js сохранил файлы модели и весов.';}
+  catch(e){$('trainStatus').textContent='Не удалось скачать модель: '+e.message;}
+};
+
+// Восстанавливаем категории, фотографии и обученную модель при открытии страницы.
+(async()=>{
+  try{
+    const stored=localStorage.getItem(DATA_KEY);
+    if(stored){classes=JSON.parse(stored);updateClasses();}
+    try{
+      model=await tf.loadLayersModel('indexeddb://'+MODEL_KEY);
+      const names=JSON.parse(localStorage.getItem('animal-ai-classnames-v2')||'[]');
+      if(names.length===classes.length && names.every((n,i)=>n===classes[i].name)){
+        $('trainStatus').textContent='Загружена сохранённая обученная модель. Можно сразу распознавать или дообучить её.';
+      } else {
+        model.dispose();model=null;
+        $('trainStatus').textContent='Категории изменились. Нажми «Обучить / дообучить ИИ», чтобы обновить модель.';
+      }
+    }catch(e){$('trainStatus').textContent=classes.length?'Фотографии восстановлены. Обучи ИИ, чтобы продолжить.':'Создай категории и добавь фотографии для обучения.';}
+  }catch(e){console.warn(e);}
+  updateButtons();
+})();
+</script></body></html>
